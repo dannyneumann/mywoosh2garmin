@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyWhoosh → Garmin</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%232f6fdf'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>MyWhoosh <span aria-hidden="true">→</span><span class="sr-only">nach</span> Garmin</h1>
+    <p class="muted" id="subtitle">Lade Status …</p>
+  </div>
+  <button id="sync-btn" class="primary" type="button" disabled>Jetzt syncen</button>
+</header>
+
+<main>
+  <section class="cards" aria-label="Status">
+    <article class="card" id="card-mywhoosh">
+      <header><h2>MyWhoosh</h2><span class="pill" data-role="pill">…</span></header>
+      <div data-role="body"></div>
+    </article>
+    <article class="card" id="card-garmin">
+      <header><h2>Garmin Connect</h2><span class="pill" data-role="pill">…</span></header>
+      <div data-role="body"></div>
+    </article>
+    <article class="card" id="card-run">
+      <header><h2>Sync</h2><span class="pill" data-role="pill">…</span></header>
+      <dl class="facts">
+        <dt>Letzter Lauf</dt><dd id="last-run">–</dd>
+        <dt>Ergebnis</dt><dd id="last-result">–</dd>
+        <dt>Nächster Lauf</dt><dd id="next-run">–</dd>
+        <dt>Intervall</dt><dd id="interval">–</dd>
+      </dl>
+    </article>
+  </section>
+
+  <section class="history" aria-labelledby="history-title">
+    <header class="history-head">
+      <h2 id="history-title">Verlauf</h2>
+      <label class="toggle"><input type="checkbox" id="only-errors"> nur Fehler</label>
+    </header>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Zeit</th><th scope="col">Aktivität</th><th scope="col">Ergebnis</th><th scope="col">Meldung</th></tr></thead>
+        <tbody id="history-body"><tr><td colspan="4" class="empty">Lade …</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+  <p class="muted small" id="conn-error" role="status" aria-live="polite"></p>
+</main>
+
+<template id="tpl-login">
+  <form class="login" novalidate>
+    <label>E-Mail <input type="email" name="email" autocomplete="username" required></label>
+    <label>Passwort <input type="password" name="password" autocomplete="current-password" required></label>
+    <button type="submit" class="primary">Verbinden</button>
+    <p class="form-error" role="alert"></p>
+    <p class="muted small">Das Passwort wird nur für den Login genutzt und nicht gespeichert. Gespeichert wird nur das Session-Token.</p>
+  </form>
+</template>
+<template id="tpl-connected">
+  <div class="connected">
+    <p><span class="muted">Konto</span><br><strong data-role="account">–</strong></p>
+    <button type="button" class="ghost" data-role="logout">Abmelden</button>
+  </div>
+</template>
+</body>
+</html>

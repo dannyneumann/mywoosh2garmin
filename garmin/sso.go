@@ -3,6 +3,7 @@ package garmin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,9 +16,13 @@ import (
 	"github.com/dghubble/oauth1"
 )
 
-const (
+const ssoUserAgent = "com.garmin.android.apps.connectmobile"
+
+// Endpoints; variables so tests can point them at a local server.
+var (
 	oauthConsumerURL = "https://thegarth.s3.amazonaws.com/oauth_consumer.json"
-	ssoUserAgent     = "com.garmin.android.apps.connectmobile"
+	ssoBaseURL       = func(domain string) string { return "https://sso." + domain }
+	apiBaseURL       = func(domain string) string { return "https://connectapi." + domain }
 )
 
 var (
@@ -25,6 +30,10 @@ var (
 	titleRe  = regexp.MustCompile(`<title>(.+?)</title>`)
 	ticketRe = regexp.MustCompile(`embed\?ticket=([^"]+)"`)
 )
+
+// ErrMFARequired is returned when the Garmin account requires two-factor
+// authentication, which this tool does not support.
+var ErrMFARequired = errors.New("Garmin requires MFA (two-factor authentication), which is not supported — disable MFA temporarily for the first login")
 
 type oauthConsumer struct {
 	ConsumerKey    string `json:"consumer_key"`
@@ -116,7 +125,7 @@ func Login(email, password, domain string) (*OAuth1Token, *OAuth2Token, error) {
 	// 2. Start SSO session with cookie jar
 	sess := newSSOSession()
 
-	ssoBase := fmt.Sprintf("https://sso.%s", domain)
+	ssoBase := ssoBaseURL(domain)
 	ssoEmbed := ssoBase + "/sso/embed"
 
 	embedParams := url.Values{
@@ -177,9 +186,7 @@ func Login(email, password, domain string) (*OAuth1Token, *OAuth2Token, error) {
 
 	title := titleMatch[1]
 	if strings.Contains(title, "MFA") {
-		return nil, nil, fmt.Errorf(
-			"MFA is required but not yet supported in this tool.\n" +
-				"  Disable MFA temporarily, or use the Python version")
+		return nil, nil, ErrMFARequired
 	}
 	if title != "Success" {
 		return nil, nil, fmt.Errorf("login failed: %q (check credentials)", title)
@@ -247,8 +254,8 @@ func getOAuth1Token(consumer *oauthConsumer, ticket, domain string) (*OAuth1Toke
 	httpClient := config.Client(context.Background(), token)
 	httpClient.Timeout = 30 * time.Second
 
-	apiBase := fmt.Sprintf("https://connectapi.%s", domain)
-	loginURL := fmt.Sprintf("https://sso.%s/sso/embed", domain)
+	apiBase := apiBaseURL(domain)
+	loginURL := ssoBaseURL(domain) + "/sso/embed"
 	reqURL := fmt.Sprintf(
 		"%s/oauth-service/oauth/preauthorized?ticket=%s&login-url=%s&accepts-mfa-tokens=true",
 		apiBase, url.QueryEscape(ticket), url.QueryEscape(loginURL),
@@ -296,8 +303,7 @@ func exchangeOAuth2(consumer *oauthConsumer, oauth1Token *OAuth1Token, domain st
 	httpClient := config.Client(context.Background(), token)
 	httpClient.Timeout = 30 * time.Second
 
-	apiBase := fmt.Sprintf("https://connectapi.%s", domain)
-	reqURL := fmt.Sprintf("%s/oauth-service/oauth/exchange/user/2.0", apiBase)
+	reqURL := apiBaseURL(domain) + "/oauth-service/oauth/exchange/user/2.0"
 
 	var bodyContent string
 	if oauth1Token.MFAToken != "" {
@@ -352,4 +358,14 @@ func exchangeOAuth2(consumer *oauthConsumer, oauth1Token *OAuth1Token, domain st
 		RefreshTokenExpiresIn: raw.RefreshTokenExpiresIn,
 		RefreshTokenExpiresAt: now + raw.RefreshTokenExpiresIn,
 	}, nil
+}
+
+// SetEndpoints points SSO, API and the OAuth consumer file at base (tests,
+// mirrors) and returns a function that restores the previous endpoints.
+func SetEndpoints(consumerURL, base string) (restore func()) {
+	oldC, oldS, oldA := oauthConsumerURL, ssoBaseURL, apiBaseURL
+	oauthConsumerURL = consumerURL
+	ssoBaseURL = func(string) string { return base }
+	apiBaseURL = func(string) string { return base }
+	return func() { oauthConsumerURL, ssoBaseURL, apiBaseURL = oldC, oldS, oldA }
 }

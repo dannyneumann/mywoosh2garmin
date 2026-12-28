@@ -1,0 +1,42 @@
+# MyWhoosh → Garmin sync service.
+#
+#   echo "WEB_TOKEN=$(openssl rand -hex 24)" > .env
+#   docker compose up -d
+#   open http://localhost:8080   (user: anything, password: the WEB_TOKEN)
+#
+# Log in to MyWhoosh and Garmin once in the web UI. Only the session tokens
+# are stored in the "data" volume, never your passwords.
+services:
+  mywhoosh2garmin:
+    image: ghcr.io/dannyneumann/mywhoosh2garmin:latest
+    build: .
+    container_name: mywhoosh2garmin
+    restart: unless-stopped
+    ports:
+      # Bound to localhost only. Use "8080:8080" to reach it from your LAN,
+      # and always set WEB_TOKEN then.
+      - "127.0.0.1:8080:8080"
+    environment:
+      WEB_TOKEN: ${WEB_TOKEN:?set WEB_TOKEN in .env}
+      SYNC_INTERVAL: ${SYNC_INTERVAL:-30m}
+      SYNC_DAYS: ${SYNC_DAYS:-10}
+      TZ: ${TZ:-Europe/Berlin}
+      # Optional: first login without the web UI (only used when no token exists).
+      # MYWHOOSH_EMAIL: you@example.com
+      # MYWHOOSH_PASSWORD_FILE: /run/secrets/mywhoosh_password
+      # GARMIN_EMAIL: you@example.com
+      # GARMIN_PASSWORD_FILE: /run/secrets/garmin_password
+    volumes:
+      - data:/data
+    # secrets:
+    #   - mywhoosh_password
+    #   - garmin_password
+
+volumes:
+  data:
+
+# secrets:
+#   mywhoosh_password:
+#     file: ./secrets/mywhoosh_password.txt
+#   garmin_password:
+#     file: ./secrets/garmin_password.txt

@@ -94,3 +94,14 @@ func LoadTokens(dir string) (*OAuth1Token, *OAuth2Token, error) {
 
 	return &oauth1, &oauth2, nil
 }
+
+// DeleteTokens removes cached OAuth1 and OAuth2 tokens from dir.
+// Missing files are not an error.
+func DeleteTokens(dir string) error {
+	for _, name := range []string{"oauth1_token.json", "oauth2_token.json"} {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}

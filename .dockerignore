@@ -1,0 +1,12 @@
+.git
+.github
+.claude
+.agents
+openspec
+dist
+images
+*.fit
+*.md
+!README.md
+.mywhoosh2garmin
+.DS_Store

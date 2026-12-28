@@ -1,182 +1,299 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/muktihari/fit/decoder"
-	"github.com/muktihari/fit/encoder"
-	"github.com/muktihari/fit/profile/filedef"
-	"github.com/muktihari/fit/profile/mesgdef"
-	"github.com/muktihari/fit/profile/typedef"
+	"mywhoosh2garmin/internal/fakeapi"
+	"mywhoosh2garmin/internal/syncer"
 )
 
-// createTestFitFile creates a synthetic MyWhoosh-like FIT file with:
-//   - Records that have power, HR, cadence, and temperature set
-//   - A session with NO average power, HR, or cadence (simulating the MyWhoosh bug)
-func createTestFitFile(t *testing.T, path string) {
+func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
-
-	now := time.Now()
-	activity := filedef.NewActivity()
-
-	activity.FileId.
-		SetType(typedef.FileActivity).
-		SetTimeCreated(now).
-		SetManufacturer(typedef.ManufacturerDevelopment).
-		SetProduct(0)
-
-	// Add records with known values: power=200, HR=150, cadence=90, temp=25
-	for i := 0; i < 10; i++ {
-		rec := mesgdef.NewRecord(nil).
-			SetTimestamp(now.Add(time.Duration(i) * time.Second)).
-			SetPower(200).
-			SetHeartRate(150).
-			SetCadence(90).
-			SetTemperature(25)
-		activity.Records = append(activity.Records, rec)
-	}
-
-	// Add a lap
-	activity.Laps = append(activity.Laps,
-		mesgdef.NewLap(nil).
-			SetTimestamp(now.Add(10*time.Second)).
-			SetStartTime(now),
-	)
-
-	// Add a session with NO averages set (mimics the MyWhoosh bug)
-	activity.Sessions = append(activity.Sessions,
-		mesgdef.NewSession(nil).
-			SetTimestamp(now.Add(10*time.Second)).
-			SetStartTime(now).
-			SetSport(typedef.SportCycling),
-		// AvgPower, AvgHeartRate, AvgCadence are all left at invalid
-	)
-
-	activity.Activity = mesgdef.NewActivity(nil).
-		SetTimestamp(now.Add(10 * time.Second)).
-		SetType(typedef.ActivityManual).
-		SetNumSessions(1)
-
-	fit := activity.ToFIT(nil)
-
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-
-	if err := encoder.New(f).Encode(&fit); err != nil {
-		t.Fatal(err)
-	}
+	var buf safeBuffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return &buf.Buffer
 }
 
-func TestFixFitFile(t *testing.T) {
-	tmpDir := t.TempDir()
-	inputPath := filepath.Join(tmpDir, "MyNewActivity-3.8.5.fit")
-	outputPath := filepath.Join(tmpDir, "MyNewActivity-3.8.5_fixed.fit")
+// safeBuffer serializes writes from the server goroutines.
+type safeBuffer struct {
+	bytes.Buffer
+	mu chanMutex
+}
 
-	// Create synthetic MyWhoosh FIT file
-	createTestFitFile(t, inputPath)
+type chanMutex chan struct{}
 
-	// Run the fixer
-	if err := fixFitFile(inputPath, outputPath); err != nil {
-		t.Fatalf("fixFitFile failed: %v", err)
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	if b.mu == nil {
+		b.mu = make(chanMutex, 1)
 	}
+	b.mu <- struct{}{}
+	defer func() { <-b.mu }()
+	return b.Buffer.Write(p)
+}
 
-	// Read back and verify
-	f, err := os.Open(outputPath)
+type client struct {
+	t     *testing.T
+	base  string
+	token string
+}
+
+func (c client) do(method, path string, body any) (int, string) {
+	c.t.Helper()
+	var r io.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	}
+	req, _ := http.NewRequest(method, c.base+path, r)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		c.t.Fatal(err)
 	}
-	defer f.Close()
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
 
-	lis := filedef.NewListener()
-	defer lis.Close()
+func (c client) status() statusResponse {
+	c.t.Helper()
+	code, body := c.do("GET", "/api/status", nil)
+	if code != 200 {
+		c.t.Fatalf("status %d %s", code, body)
+	}
+	var s statusResponse
+	json.Unmarshal([]byte(body), &s)
+	return s
+}
 
-	dec := decoder.New(f,
-		decoder.WithMesgListener(lis),
-		decoder.WithBroadcastOnly(),
-	)
+func startRun(t *testing.T, cfg Config) (client, func() error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	addrCh := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, func(a string) { addrCh <- a }) }()
+	var addr string
+	select {
+	case addr = <-addrCh:
+	case err := <-done:
+		cancel()
+		t.Fatalf("run ended early: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not start")
+	}
+	stop := func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("run did not stop")
+			return nil
+		}
+	}
+	t.Cleanup(func() { cancel() })
+	return client{t: t, base: "http://" + addr, token: cfg.WebToken}, stop
+}
 
-	_, err = dec.Decode()
-	if err != nil {
-		t.Fatalf("decode fixed file: %v", err)
+func TestRunEndToEnd(t *testing.T) {
+	logs := captureLog(t)
+	api := fakeapi.Start()
+	defer api.Close()
+	api.AddActivity("r1", "Tempo Ride", time.Now().Add(-3*time.Hour))
+
+	cfg := Config{
+		DataDir: filepath.Join(t.TempDir(), "data"), ListenAddr: "127.0.0.1:0",
+		Interval: time.Hour, Days: 10, WebToken: "web-secret",
+		MyWhoosh: syncer.Credentials{Email: fakeapi.Email, Password: fakeapi.Password},
+	}
+	c, stop := startRun(t, cfg)
+
+	if code, _ := (client{t: t, base: c.base}).do("GET", "/healthz", nil); code != 200 {
+		t.Fatalf("healthz %d", code)
+	}
+	if code, _ := (client{t: t, base: c.base}).do("GET", "/api/status", nil); code != 401 {
+		t.Fatalf("status without token %d", code)
 	}
 
-	result, ok := lis.File().(*filedef.Activity)
-	if !ok {
-		t.Fatalf("expected activity file, got %T", lis.File())
+	waitFor(t, func() bool { return !c.status().Running && c.status().LastRun != nil })
+	s := c.status()
+	if !s.MyWhoosh.Connected || s.Garmin.Connected || s.LastRun.Error != "Garmin: Login erforderlich" {
+		t.Fatalf("after first run: %+v", s)
 	}
 
-	// Verify temperature was removed from all records
-	for i, rec := range result.Records {
-		if rec.Temperature != sint8Invalid {
-			t.Errorf("record %d: temperature not removed (got %d)", i, rec.Temperature)
+	if code, body := c.do("POST", "/api/login/garmin", map[string]string{"email": fakeapi.Email, "password": "wrong"}); code != 400 {
+		t.Fatalf("wrong garmin login %d %s", code, body)
+	}
+	if code, body := c.do("POST", "/api/login/garmin", map[string]string{"email": fakeapi.Email, "password": fakeapi.Password}); code != 200 {
+		t.Fatalf("garmin login %d %s", code, body)
+	}
+	if code, body := c.do("POST", "/api/sync", map[string]any{}); code != 202 {
+		t.Fatalf("sync %d %s", code, body)
+	}
+	waitFor(t, func() bool {
+		_, body := c.do("GET", "/api/history", nil)
+		return strings.Contains(body, `"result":"hochgeladen"`)
+	})
+	if ups := api.Uploads(); len(ups) != 1 || ups[0].Name != "mywhoosh_r1.fit" {
+		t.Fatalf("uploads %+v", ups)
+	}
+
+	hc := cfg
+	hc.ListenAddr = strings.TrimPrefix(c.base, "http://")
+	if code := healthcheck(hc); code != 0 {
+		t.Fatalf("healthcheck = %d", code)
+	}
+
+	if err := stop(); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if code := healthcheck(hc); code != 1 {
+		t.Fatalf("healthcheck after stop = %d", code)
+	}
+
+	out := logs.String()
+	for _, want := range []string{"WARNUNG", "Beende", "Beendet", "hochgeladen=1"} {
+		if want == "WARNUNG" {
+			if strings.Contains(out, want) {
+				t.Error("no warning expected when WEB_TOKEN is set")
+			}
+			continue
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("log misses %q", want)
+		}
+	}
+	for _, secret := range []string{fakeapi.Password, "web-secret"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("secret %q leaked into the log", secret)
 		}
 	}
 
-	// Verify session averages were set
-	if len(result.Sessions) == 0 {
-		t.Fatal("no sessions in output")
+	// Restart on the same data dir: sessions and history survive.
+	c2, stop2 := startRun(t, cfg)
+	s2 := c2.status()
+	if !s2.MyWhoosh.Connected || !s2.Garmin.Connected {
+		t.Fatalf("after restart: %+v", s2)
 	}
-	sess := result.Sessions[0]
+	waitFor(t, func() bool { return !c2.status().Running && c2.status().LastRun != nil })
+	if lr := c2.status().LastRun; lr.Skipped != 1 || lr.Uploaded != 0 {
+		t.Fatalf("restart run: %+v", lr)
+	}
+	stop2()
+}
 
-	if sess.AvgPower != 200 {
-		t.Errorf("avg power: got %d, want 200", sess.AvgPower)
-	}
-	if sess.AvgHeartRate != 150 {
-		t.Errorf("avg HR: got %d, want 150", sess.AvgHeartRate)
-	}
-	if sess.AvgCadence != 90 {
-		t.Errorf("avg cadence: got %d, want 90", sess.AvgCadence)
+func TestRunWarnsWithoutToken(t *testing.T) {
+	logs := captureLog(t)
+	cfg := Config{DataDir: t.TempDir(), ListenAddr: "127.0.0.1:0", Interval: time.Hour, Days: 1}
+	_, stop := startRun(t, cfg)
+	stop()
+	if !strings.Contains(logs.String(), "WARNUNG: WEB_TOKEN ist nicht gesetzt") {
+		t.Fatal("missing warning")
 	}
 }
 
-func TestFindMostRecentFitFile(t *testing.T) {
-	tmpDir := t.TempDir()
+func TestRunErrors(t *testing.T) {
+	captureLog(t)
+	ctx := context.Background()
+	base := Config{ListenAddr: "127.0.0.1:0", Interval: time.Hour, Days: 1}
 
-	// Create fake FIT files with different version numbers
-	files := []string{
-		"MyNewActivity-3.7.0.fit",
-		"MyNewActivity-3.8.5.fit",
-		"MyNewActivity-3.8.1.fit",
+	cfg := base
+	cfg.DataDir = "/dev/null/data"
+	if err := run(ctx, cfg, nil); err == nil || !strings.Contains(err.Error(), "Datenverzeichnis") {
+		t.Fatalf("bad data dir: %v", err)
 	}
-	for _, name := range files {
-		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte("fake"), 0o644); err != nil {
-			t.Fatal(err)
+
+	cfg.DataDir = t.TempDir()
+	os.WriteFile(filepath.Join(cfg.DataDir, "history.json"), []byte("{"), 0o600)
+	if err := run(ctx, cfg, nil); err == nil || !strings.Contains(err.Error(), "beschädigt") {
+		t.Fatalf("corrupt history: %v", err)
+	}
+	os.Remove(filepath.Join(cfg.DataDir, "history.json"))
+	os.WriteFile(filepath.Join(cfg.DataDir, "synced.json"), []byte("{"), 0o600)
+	if err := run(ctx, cfg, nil); err == nil || !strings.Contains(err.Error(), "beschädigt") {
+		t.Fatalf("corrupt store: %v", err)
+	}
+	os.Remove(filepath.Join(cfg.DataDir, "synced.json"))
+
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer ln.Close()
+	cfg.ListenAddr = ln.Addr().String()
+	if err := run(ctx, cfg, nil); err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("port in use: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.DataDir, "history.json")); !os.IsNotExist(err) {
+		t.Fatal("no sync run may start when the port is taken")
+	}
+}
+
+func TestRealMain(t *testing.T) {
+	logs := captureLog(t)
+	clearEnv(t)
+	noSignals := func(ctx context.Context) (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }
+	cancelled := func(ctx context.Context) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+		return ctx, cancel
+	}
+
+	if code := realMain([]string{"version"}, noSignals); code != 0 {
+		t.Fatalf("version = %d", code)
+	}
+	if code := realMain([]string{"bogus"}, noSignals); code != 2 {
+		t.Fatalf("unknown command = %d", code)
+	}
+
+	t.Setenv("SYNC_INTERVAL", "1s")
+	if code := realMain(nil, noSignals); code != 2 {
+		t.Fatalf("bad config = %d", code)
+	}
+	t.Setenv("SYNC_INTERVAL", "")
+
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			w.WriteHeader(404)
 		}
+	}))
+	defer healthy.Close()
+	sick := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }))
+	defer sick.Close()
+	t.Setenv("LISTEN_ADDR", strings.TrimPrefix(healthy.URL, "http://"))
+	if code := realMain([]string{"healthcheck"}, noSignals); code != 0 {
+		t.Fatalf("healthcheck healthy = %d", code)
+	}
+	t.Setenv("LISTEN_ADDR", strings.TrimPrefix(sick.URL, "http://"))
+	if code := realMain([]string{"healthcheck"}, noSignals); code != 1 {
+		t.Fatalf("healthcheck sick = %d", code)
 	}
 
-	got, err := findMostRecentFitFile(tmpDir)
-	if err != nil {
-		t.Fatal(err)
+	t.Setenv("LISTEN_ADDR", "127.0.0.1:0")
+	t.Setenv("DATA_DIR", t.TempDir())
+	if code := realMain(nil, cancelled); code != 0 {
+		t.Fatalf("serve + immediate shutdown = %d (%s)", code, logs.String())
 	}
-
-	want := filepath.Join(tmpDir, "MyNewActivity-3.8.5.fit")
-	if got != want {
-		t.Errorf("got %s, want %s", got, want)
+	t.Setenv("DATA_DIR", "/dev/null/x")
+	if code := realMain(nil, cancelled); code != 1 {
+		t.Fatalf("run error = %d", code)
 	}
-}
-
-func TestGenerateOutputFilename(t *testing.T) {
-	name := generateOutputFilename("/some/path/MyNewActivity-3.8.5.fit")
-	if !contains(name, "MyNewActivity-3.8.5_") || !contains(name, ".fit") {
-		t.Errorf("unexpected filename: %s", name)
+	if !strings.Contains(logs.String(), "Fehler: Datenverzeichnis") {
+		t.Fatal("run error must be logged")
 	}
-}
-
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) && searchSubstr(s, substr)
-}
-
-func searchSubstr(s, sub string) bool {
-	for i := 0; i <= len(s)-len(sub); i++ {
-		if s[i:i+len(sub)] == sub {
-			return true
-		}
-	}
-	return false
 }
