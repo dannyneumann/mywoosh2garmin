@@ -60,7 +60,7 @@ If Garmin already has the activity, it is marked as a duplicate, not as an error
 Neither MyWhoosh nor Garmin offers personal access tokens. The server uses the session tokens you get from logging in once instead. That login runs in the web UI, or through environment variables on first start.
 
 - **Garmin**: the OAuth1 token lasts about a year and renews the short-lived access token by itself, without a password.
-- **MyWhoosh**: if MyWhoosh rejects the token, the server logs in again with `MYWHOOSH_EMAIL`/`MYWHOOSH_PASSWORD` if they are set. Otherwise the dashboard shows "Login erforderlich".
+- **MyWhoosh**: on the first login, MyWhoosh may answer "confirm this device" and send you an e-mail. Open the link in it, then click **Verbinden** again. The server keeps its device ID in `/data`, so this happens only once. If MyWhoosh rejects the token later, the server logs in again with `MYWHOOSH_EMAIL`/`MYWHOOSH_PASSWORD` if they are set. Otherwise the dashboard shows "Login erforderlich".
 
 Only the tokens are stored, in the `/data` volume (mode 0600). Passwords are never written to disk or to the log.
 

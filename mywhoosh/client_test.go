@@ -25,6 +25,7 @@ type fakeMyWhoosh struct {
 	s3Status   int
 	loginBody  string // overrides the login response
 	loginCode  int
+	devices    []string // DeviceId of every login request
 	listCalls  atomic.Int32
 }
 
@@ -49,6 +50,8 @@ func (f *fakeMyWhoosh) login(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		f.t.Errorf("login body: %v", err)
 	}
+	id, _ := p["DeviceId"].(string)
+	f.devices = append(f.devices, id)
 	if f.loginCode != 0 {
 		w.WriteHeader(f.loginCode)
 		io.WriteString(w, `{"error":"boom"}`)
@@ -173,6 +176,70 @@ func TestLogin(t *testing.T) {
 			defer func() { f.loginBody, f.loginCode = "", 0 }()
 			if err := NewClient(t.TempDir()).Login("rider@example.com", "pw"); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoginReusesDeviceID(t *testing.T) {
+	f := newFake(t)
+	dir := t.TempDir()
+
+	c := loggedIn(t, dir)
+	first := c.DeviceID()
+	if len(first) != 36 {
+		t.Fatalf("device ID %q is not a UUID", first)
+	}
+	if err := c.Logout(); err != nil {
+		t.Fatal(err)
+	}
+	loggedIn(t, dir) // new client, same data dir, after logout
+	if len(f.devices) != 2 || f.devices[0] != first || f.devices[1] != first {
+		t.Fatalf("device IDs sent: %v, want %s twice", f.devices, first)
+	}
+	info, err := os.Stat(filepath.Join(dir, deviceFile))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("device file: %v %v", info, err)
+	}
+
+	other := NewClient(t.TempDir()).DeviceID()
+	if other == first {
+		t.Fatal("another data dir must get its own device ID")
+	}
+	mem := NewClient("")
+	if mem.DeviceID() == "" || mem.DeviceID() != mem.DeviceID() {
+		t.Fatal("client without data dir must keep its device ID in memory")
+	}
+
+	os.WriteFile(filepath.Join(dir, deviceFile), []byte("{"), 0o600)
+	if NewClient(dir).DeviceID() == first {
+		t.Fatal("a broken device file must be replaced")
+	}
+}
+
+func TestLoginDeviceChecks(t *testing.T) {
+	f := newFake(t)
+	for _, tc := range []struct {
+		name, body string
+		want       error
+	}{
+		{"device trust by type", `{"Success":false,"LoginType":6,"Message":"Device trust verification required."}`, ErrDeviceVerification},
+		{"device trust by message", `{"Success":false,"Message":"Device trust verification required."}`, ErrDeviceVerification},
+		{"other device by type", `{"Success":false,"LoginType":4,"Message":"You are already logged in from another device."}`, ErrLoggedInElsewhere},
+		{"other device by message", `{"Success":false,"Message":"You are already logged in from another device."}`, ErrLoggedInElsewhere},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.loginBody = tc.body
+			defer func() { f.loginBody = "" }()
+			dir := t.TempDir()
+			if err := NewClient(dir).Login("rider@example.com", "pw"); !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "mywhoosh_token.json")); !os.IsNotExist(err) {
+				t.Fatal("refused login must not write a token")
+			}
+			if _, err := os.Stat(filepath.Join(dir, deviceFile)); err != nil {
+				t.Fatal("device ID must be kept even when the login is refused")
 			}
 		})
 	}
