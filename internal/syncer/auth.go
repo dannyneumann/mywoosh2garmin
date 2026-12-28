@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"mywhoosh2garmin/garmin"
 	"mywhoosh2garmin/mywhoosh"
@@ -66,7 +67,23 @@ type mwAPI interface {
 type garminAPI interface {
 	Resume() error
 	Login(email, password string) error
+	CompleteMFA(ch *garmin.MFAChallenge, code string) error
 	UploadFITBytes(name string, data []byte) error
+}
+
+// MFATimeout is how long a Garmin login waits for the MFA code.
+const MFATimeout = 10 * time.Minute
+
+// ErrNoMFAPending is returned when an MFA code arrives without a login
+// waiting for it (never started, expired or already finished).
+var ErrNoMFAPending = errors.New("Keine Garmin-Anmeldung wartet auf einen Code: Bitte E-Mail und Passwort erneut eingeben")
+
+// pendingMFA is a Garmin login waiting for the MFA code.
+type pendingMFA struct {
+	client  garminAPI
+	ch      *garmin.MFAChallenge
+	email   string
+	expires time.Time
 }
 
 // ServiceStatus is the connection state of one service.
@@ -74,6 +91,8 @@ type ServiceStatus struct {
 	Connected bool   `json:"connected"`
 	Account   string `json:"account,omitempty"`
 	Error     string `json:"error,omitempty"`
+	// MFAPending: a Garmin login waits for the two-factor code.
+	MFAPending bool `json:"mfa_pending,omitempty"`
 }
 
 // accountConfig matches the former desktop app's config.json.
@@ -92,12 +111,14 @@ type Sessions struct {
 
 	newMW     func(dir string) mwAPI
 	newGarmin func(dir string) garminAPI
+	now       func() time.Time
 
 	mu    sync.Mutex
 	mw    mwAPI // nil = not connected
 	mwErr string
 	gc    garminAPI // nil = not connected
 	gErr  string
+	gMFA  *pendingMFA
 	cfg   accountConfig
 }
 
@@ -110,6 +131,7 @@ func NewSessions(dir string, mwEnv, gEnv Credentials) *Sessions {
 		gEnv:      gEnv,
 		newMW:     func(dir string) mwAPI { return mywhoosh.NewClient(dir) },
 		newGarmin: func(dir string) garminAPI { return garmin.NewClient(dir) },
+		now:       time.Now,
 	}
 	if data, err := os.ReadFile(filepath.Join(dir, "config.json")); err == nil {
 		_ = json.Unmarshal(data, &s.cfg)
@@ -164,7 +186,11 @@ func (s *Sessions) Init() {
 	case s.gEnv.Set():
 		if err := gc.Login(s.gEnv.Email, s.gEnv.Password); err != nil {
 			s.gErr = err.Error()
-			s.logf("Garmin: Login mit Umgebungsvariablen fehlgeschlagen: %v", err)
+			if s.holdMFA(gc, s.gEnv.Email, err) {
+				s.logf("Garmin: Code der Zwei-Faktor-Anmeldung in der Web-UI eingeben")
+			} else {
+				s.logf("Garmin: Login mit Umgebungsvariablen fehlgeschlagen: %v", err)
+			}
 		} else {
 			s.gc, s.gErr = gc, ""
 			s.cfg.GarminEmail = s.gEnv.Email
@@ -188,6 +214,9 @@ func (s *Sessions) Status() (mw, gc ServiceStatus) {
 	gc = ServiceStatus{Connected: s.gc != nil, Error: s.gErr}
 	if gc.Connected {
 		gc.Account = s.cfg.GarminEmail
+	}
+	if p := s.gMFA; p != nil && s.now().Before(p.expires) {
+		gc.MFAPending, gc.Account = true, p.email
 	}
 	return mw, gc
 }
@@ -219,15 +248,60 @@ func (s *Sessions) LoginGarmin(email, password string) error {
 	}
 	c := s.newGarmin(s.dir)
 	if err := c.Login(email, password); err != nil {
+		s.mu.Lock()
+		if s.holdMFA(c, email, err) {
+			s.logf("Garmin: Code der Zwei-Faktor-Anmeldung angefordert für %s", email)
+		}
+		s.mu.Unlock()
 		return err
 	}
+	s.connectGarmin(c, email)
+	return nil
+}
+
+// SubmitGarminMFA finishes a Garmin login that waits for the two-factor code.
+// After a wrong code the login keeps waiting until MFATimeout.
+func (s *Sessions) SubmitGarminMFA(code string) error {
+	s.mu.Lock()
+	p := s.gMFA
+	if p != nil && !s.now().Before(p.expires) {
+		s.gMFA, p = nil, nil
+	}
+	s.mu.Unlock()
+	if p == nil {
+		return ErrNoMFAPending
+	}
+	if err := p.client.CompleteMFA(p.ch, code); err != nil {
+		if !errors.Is(err, garmin.ErrMFACodeInvalid) {
+			s.mu.Lock()
+			if s.gMFA == p {
+				s.gMFA = nil
+			}
+			s.mu.Unlock()
+		}
+		return err
+	}
+	s.connectGarmin(p.client, p.email)
+	return nil
+}
+
+// holdMFA keeps the login if err asks for an MFA code. s.mu must be held.
+func (s *Sessions) holdMFA(c garminAPI, email string, err error) bool {
+	var mfa *garmin.MFAError
+	if !errors.As(err, &mfa) {
+		return false
+	}
+	s.gMFA = &pendingMFA{client: c, ch: mfa.Challenge, email: email, expires: s.now().Add(MFATimeout)}
+	return true
+}
+
+func (s *Sessions) connectGarmin(c garminAPI, email string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gc, s.gErr = c, ""
+	s.gc, s.gErr, s.gMFA = c, "", nil
 	s.cfg.GarminEmail = email
 	s.saveConfig()
 	s.logf("Garmin: eingeloggt als %s", email)
-	return nil
 }
 
 // LogoutMyWhoosh deletes the MyWhoosh token.
@@ -253,7 +327,7 @@ func (s *Sessions) LogoutGarmin() error {
 	if err := garmin.DeleteTokens(s.dir); err != nil {
 		return err
 	}
-	s.gc, s.gErr = nil, ErrLoginRequired.Error()
+	s.gc, s.gErr, s.gMFA = nil, ErrLoginRequired.Error(), nil
 	s.logf("Garmin: abgemeldet")
 	return nil
 }

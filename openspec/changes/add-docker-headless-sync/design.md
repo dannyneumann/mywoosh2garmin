@@ -16,7 +16,7 @@
 - Web-UI ohne Node-Build und ohne Frontend-Framework.
 
 **Non-Goals:**
-- Garmin-MFA, mehrere Konten, Benutzerverwaltung, TLS-Terminierung im Dienst (das macht ein Reverse Proxy).
+- Mehrere Konten, Benutzerverwaltung, TLS-Terminierung im Dienst (das macht ein Reverse Proxy).
 - Benachrichtigungen (Mail, Push) bei Fehlern.
 
 ## Decisions
@@ -69,7 +69,8 @@ Die API-Clients testen gegen lokale `httptest`-Fakes; die Endpunkte sind dafür 
 
 - [Inoffizielle APIs von MyWhoosh und Garmin können sich jederzeit ändern] → Fehler landen sichtbar im Verlauf und im Log. Ein Lauf bricht nie den Prozess ab.
 - [Garmin-SSO kann Logins aus Rechenzentrums-IPs blocken oder Captchas verlangen] → Login über die Web-UI vom eigenen Netz aus. Alternativ die Tokens aus der GUI ins Volume kopieren.
-- [MFA-Konten können sich nicht verbinden] → klare Meldung. MFA ist bewusst nicht Teil dieses Changes.
+- [Garmin-MFA] → Der Login hält die SSO-Sitzung (Cookies, CSRF) bis zu 10 Minuten im Speicher und schließt sie mit dem Code über `/sso/verifyMFA/loginEnterMfaCode` ab (wie garth). Ein Neustart in dieser Zeit verwirft die Anmeldung.
+- [Garmin Personal API] → Seit 10/2026 gibt es persönliche API-Schlüssel, sie erlauben aber nur Lesen. Hochladen geht weiter nur über den Connect-Upload mit SSO-Tokens.
 - [Web-UI ohne `WEB_TOKEN` im LAN offen] → Warnung beim Start, README empfiehlt `WEB_TOKEN`, Compose-Beispiel bindet standardmäßig an `127.0.0.1`.
 - [Das gespoofte Geräteprofil gilt weiter] → unverändert gegenüber der GUI, kein neues Risiko.
 

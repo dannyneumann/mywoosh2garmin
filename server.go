@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"mime"
+	"mywhoosh2garmin/garmin"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,6 +24,7 @@ type Backend interface {
 	Status() (mw, gc syncer.ServiceStatus)
 	LoginMyWhoosh(email, password string) error
 	LoginGarmin(email, password string) error
+	SubmitGarminMFA(code string) error
 	LogoutMyWhoosh() error
 	LogoutGarmin() error
 }
@@ -58,6 +60,7 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/history", s.handleHistory)
 	api.HandleFunc("POST /api/sync", s.handleSync)
 	api.HandleFunc("POST /api/login/{svc}", s.handleLogin)
+	api.HandleFunc("POST /api/login/garmin/mfa", s.handleGarminMFA)
 	api.HandleFunc("POST /api/logout/{svc}", s.handleLogout)
 
 	root := http.NewServeMux()
@@ -193,8 +196,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Password = ""
+	if errors.Is(err, garmin.ErrMFARequired) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "mfa_required": true, "message": err.Error()})
+		return
+	}
 	if err != nil {
 		s.logf("Login %s fehlgeschlagen: %v", svc, err)
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type mfaRequest struct {
+	Code string `json:"code"`
+}
+
+func (s *Server) handleGarminMFA(w http.ResponseWriter, r *http.Request) {
+	var req mfaRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "ungültige Anfrage")
+		return
+	}
+	if err := s.backend.SubmitGarminMFA(strings.TrimSpace(req.Code)); err != nil {
+		s.logf("Garmin-Code abgelehnt: %v", err)
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

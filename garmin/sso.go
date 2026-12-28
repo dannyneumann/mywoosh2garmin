@@ -31,9 +31,29 @@ var (
 	ticketRe = regexp.MustCompile(`embed\?ticket=([^"]+)"`)
 )
 
-// ErrMFARequired is returned when the Garmin account requires two-factor
-// authentication, which this tool does not support.
-var ErrMFARequired = errors.New("Garmin requires MFA (two-factor authentication), which is not supported — disable MFA temporarily for the first login")
+// ErrMFARequired is returned (wrapped in *MFAError) when the Garmin account
+// uses two-factor authentication. The login continues with MFAChallenge.Complete.
+var ErrMFARequired = errors.New("Garmin verlangt den Code der Zwei-Faktor-Anmeldung")
+
+// ErrMFACodeInvalid is returned when Garmin rejects the MFA code. The
+// challenge stays usable for another attempt.
+var ErrMFACodeInvalid = errors.New("Garmin hat den Code abgelehnt: Bitte prüfen und erneut eingeben")
+
+// MFAError carries the pending login when Garmin asks for an MFA code.
+type MFAError struct{ Challenge *MFAChallenge }
+
+func (e *MFAError) Error() string { return ErrMFARequired.Error() }
+func (e *MFAError) Unwrap() error { return ErrMFARequired }
+
+// MFAChallenge is a Garmin SSO login waiting for the MFA code. It keeps the
+// SSO cookies, so it must be completed by the same process within a few minutes.
+type MFAChallenge struct {
+	sess         *ssoSession
+	consumer     *oauthConsumer
+	domain       string
+	signinParams url.Values
+	csrf         string
+}
 
 type oauthConsumer struct {
 	ConsumerKey    string `json:"consumer_key"`
@@ -179,38 +199,79 @@ func Login(email, password, domain string) (*OAuth1Token, *OAuth2Token, error) {
 	}
 
 	// 6. Check result title
-	titleMatch := titleRe.FindStringSubmatch(body)
-	if titleMatch == nil {
-		return nil, nil, fmt.Errorf("no title in response — login may have failed")
+	title, err := pageTitle(body)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	title := titleMatch[1]
 	if strings.Contains(title, "MFA") {
-		return nil, nil, ErrMFARequired
+		ch := &MFAChallenge{sess: sess, consumer: consumer, domain: domain, signinParams: signinParams}
+		if m := csrfRe.FindStringSubmatch(body); m != nil {
+			ch.csrf = m[1]
+		} else {
+			ch.csrf = csrf[1]
+		}
+		return nil, nil, &MFAError{Challenge: ch}
 	}
 	if title != "Success" {
 		return nil, nil, fmt.Errorf("login failed: %q (check credentials)", title)
 	}
+	return finishLogin(consumer, body, domain)
+}
 
-	// 7. Parse ticket from response
+// Complete submits the MFA code and finishes the login.
+func (ch *MFAChallenge) Complete(code string) (*OAuth1Token, *OAuth2Token, error) {
+	code = strings.TrimSpace(code)
+	if code == "" {
+		return nil, nil, ErrMFACodeInvalid
+	}
+	form := url.Values{
+		"mfa-code": {code},
+		"embed":    {"true"},
+		"_csrf":    {ch.csrf},
+		"fromPage": {"setupEnterMfaCode"},
+	}
+	body, err := ch.sess.post(
+		ssoBaseURL(ch.domain)+"/sso/verifyMFA/loginEnterMfaCode?"+ch.signinParams.Encode(),
+		form, true,
+	)
+	if err != nil {
+		return nil, nil, fmt.Errorf("sso mfa: %w", err)
+	}
+	title, err := pageTitle(body)
+	if err != nil {
+		return nil, nil, err
+	}
+	if title != "Success" {
+		if m := csrfRe.FindStringSubmatch(body); m != nil {
+			ch.csrf = m[1] // Garmin shows the code form again
+		}
+		return nil, nil, ErrMFACodeInvalid
+	}
+	return finishLogin(ch.consumer, body, ch.domain)
+}
+
+func pageTitle(body string) (string, error) {
+	m := titleRe.FindStringSubmatch(body)
+	if m == nil {
+		return "", fmt.Errorf("no title in response — login may have failed")
+	}
+	return m[1], nil
+}
+
+// finishLogin turns the SSO success page into OAuth1 and OAuth2 tokens.
+func finishLogin(consumer *oauthConsumer, body, domain string) (*OAuth1Token, *OAuth2Token, error) {
 	ticketMatch := ticketRe.FindStringSubmatch(body)
 	if ticketMatch == nil {
 		return nil, nil, fmt.Errorf("ticket not found in response")
 	}
-	ticket := ticketMatch[1]
-
-	// 8. Get OAuth1 token via OAuth1-signed request
-	oauth1Token, err := getOAuth1Token(consumer, ticket, domain)
+	oauth1Token, err := getOAuth1Token(consumer, ticketMatch[1], domain)
 	if err != nil {
 		return nil, nil, fmt.Errorf("oauth1 token: %w", err)
 	}
-
-	// 9. Exchange OAuth1 for OAuth2 Bearer token
 	oauth2Token, err := exchangeOAuth2(consumer, oauth1Token, domain)
 	if err != nil {
 		return nil, nil, fmt.Errorf("oauth2 exchange: %w", err)
 	}
-
 	return oauth1Token, oauth2Token, nil
 }
 

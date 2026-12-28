@@ -73,11 +73,117 @@ func (f *fakeMW) GetRecentActivities(int) ([]mywhoosh.Activity, error) {
 type fakeGarmin struct {
 	resumeErr, loginErr error
 	logins              *int
+	mfaErr              error // returned by CompleteMFA for any code but 123456
+	mfaCodes            []string
 }
 
 func (f *fakeGarmin) Resume() error                       { return f.resumeErr }
 func (f *fakeGarmin) Login(string, string) error          { *f.logins++; return f.loginErr }
 func (f *fakeGarmin) UploadFITBytes(string, []byte) error { return nil }
+func (f *fakeGarmin) CompleteMFA(_ *garmin.MFAChallenge, code string) error {
+	f.mfaCodes = append(f.mfaCodes, code)
+	if code == "123456" {
+		return nil
+	}
+	if f.mfaErr != nil {
+		return f.mfaErr
+	}
+	return garmin.ErrMFACodeInvalid
+}
+
+func mfaSessions(t *testing.T, env Credentials) (*Sessions, *fakeGarmin, *time.Time) {
+	t.Helper()
+	var logins int
+	g := &fakeGarmin{resumeErr: errors.New("no token"), loginErr: &garmin.MFAError{Challenge: &garmin.MFAChallenge{}}, logins: &logins}
+	s := NewSessions(t.TempDir(), Credentials{}, env)
+	now := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	s.newGarmin = func(string) garminAPI { return g }
+	return s, g, &now
+}
+
+func TestGarminMFAFlow(t *testing.T) {
+	s, g, _ := mfaSessions(t, Credentials{})
+	if err := s.SubmitGarminMFA("123456"); !errors.Is(err, ErrNoMFAPending) {
+		t.Fatalf("code without login: %v", err)
+	}
+	if err := s.LoginGarmin("g@example.com", "pw"); !errors.Is(err, garmin.ErrMFARequired) {
+		t.Fatalf("login: %v", err)
+	}
+	if _, gs := s.Status(); gs.Connected || !gs.MFAPending || gs.Account != "g@example.com" {
+		t.Fatalf("status while waiting: %+v", gs)
+	}
+	if err := s.SubmitGarminMFA("000000"); !errors.Is(err, garmin.ErrMFACodeInvalid) {
+		t.Fatalf("wrong code: %v", err)
+	}
+	if _, gs := s.Status(); !gs.MFAPending {
+		t.Fatal("a wrong code must keep the login waiting")
+	}
+	if err := s.SubmitGarminMFA("123456"); err != nil {
+		t.Fatalf("right code: %v", err)
+	}
+	if _, gs := s.Status(); !gs.Connected || gs.MFAPending || gs.Account != "g@example.com" {
+		t.Fatalf("status after MFA: %+v", gs)
+	}
+	if len(g.mfaCodes) != 2 {
+		t.Fatalf("codes sent: %v", g.mfaCodes)
+	}
+	if err := s.SubmitGarminMFA("123456"); !errors.Is(err, ErrNoMFAPending) {
+		t.Fatalf("code after success: %v", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(s.dir, "config.json"))
+	if !strings.Contains(string(data), "g@example.com") {
+		t.Fatalf("config.json: %s", data)
+	}
+}
+
+func TestGarminMFAExpires(t *testing.T) {
+	s, _, now := mfaSessions(t, Credentials{})
+	s.LoginGarmin("g@example.com", "pw")
+	*now = now.Add(MFATimeout)
+	if _, gs := s.Status(); gs.MFAPending {
+		t.Fatal("expired login must not be shown as waiting")
+	}
+	if err := s.SubmitGarminMFA("123456"); !errors.Is(err, ErrNoMFAPending) {
+		t.Fatalf("expired: %v", err)
+	}
+}
+
+func TestGarminMFAOtherErrorEndsLogin(t *testing.T) {
+	s, g, _ := mfaSessions(t, Credentials{})
+	g.mfaErr = errors.New("sso mfa: HTTP 500")
+	s.LoginGarmin("g@example.com", "pw")
+	if err := s.SubmitGarminMFA("1"); err == nil || errors.Is(err, garmin.ErrMFACodeInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := s.SubmitGarminMFA("123456"); !errors.Is(err, ErrNoMFAPending) {
+		t.Fatalf("login must be over after a non-code error: %v", err)
+	}
+}
+
+func TestGarminMFAFromEnvAndLogout(t *testing.T) {
+	var logs []string
+	s, _, _ := mfaSessions(t, Credentials{Email: "env@example.com", Password: "pw"})
+	s.newMW = func(string) mwAPI {
+		var n int
+		var o bool
+		return &fakeMW{resumeErr: errors.New("x"), logins: &n, loggedOut: &o}
+	}
+	s.Logf = func(f string, a ...any) { logs = append(logs, fmt.Sprintf(f, a...)) }
+	s.Init()
+	if _, gs := s.Status(); !gs.MFAPending || gs.Account != "env@example.com" {
+		t.Fatalf("env login with MFA: %+v", gs)
+	}
+	if !strings.Contains(strings.Join(logs, "\n"), "Web-UI eingeben") {
+		t.Fatalf("logs: %v", logs)
+	}
+	if err := s.LogoutGarmin(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SubmitGarminMFA("123456"); !errors.Is(err, ErrNoMFAPending) {
+		t.Fatalf("logout must cancel the waiting login: %v", err)
+	}
+}
 
 func TestEnvLoginOnlyWithoutToken(t *testing.T) {
 	env := Credentials{Email: "a@b.c", Password: "secret"}

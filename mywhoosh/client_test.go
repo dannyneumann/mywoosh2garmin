@@ -51,6 +51,9 @@ func (f *fakeMyWhoosh) login(w http.ResponseWriter, r *http.Request) {
 		f.t.Errorf("login body: %v", err)
 	}
 	id, _ := p["DeviceId"].(string)
+	if p["DeviceName"] != "mywhoosh2garmin" {
+		f.t.Errorf("DeviceName = %v", p["DeviceName"])
+	}
 	f.devices = append(f.devices, id)
 	if f.loginCode != 0 {
 		w.WriteHeader(f.loginCode)

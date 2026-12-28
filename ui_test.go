@@ -87,6 +87,7 @@ func TestDashboardInBrowser(t *testing.T) {
 	}
 
 	// 1. Initial render: statuses, run card, history.
+	e.backend.garminMFA = true // the Garmin login below asks for a code
 	if err := chromedp.Run(ctx, chromedp.Navigate(e.srv.URL+"/")); err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestDashboardInBrowser(t *testing.T) {
 	waitText("#history-body", "Upload: HTTP 500")
 	chromedp.Run(ctx, chromedp.Click("#only-errors", chromedp.ByQuery))
 
-	// 3. Garmin login: validation, wrong password, success.
+	// 3. Garmin login: validation, wrong password, MFA code (wrong, then right).
 	form := "#card-garmin form"
 	if err := chromedp.Run(ctx, chromedp.Click(form+" button", chromedp.ByQuery)); err != nil {
 		t.Fatal(err)
@@ -131,6 +132,22 @@ func TestDashboardInBrowser(t *testing.T) {
 	if err := chromedp.Run(ctx,
 		chromedp.SetValue(form+" input[name=password]", testPassword, chromedp.ByQuery),
 		chromedp.Click(form+" button", chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	waitText("#card-garmin [data-role=pill]", "Code erforderlich")
+	mfa := "#card-garmin form.mfa"
+	waitText(mfa+" p.small", "Bestätigungscode")
+	if err := chromedp.Run(ctx,
+		chromedp.SendKeys(mfa+" input[name=code]", "000000", chromedp.ByQuery),
+		chromedp.Click(mfa+" button[type=submit]", chromedp.ByQuery),
+	); err != nil {
+		t.Fatal(err)
+	}
+	waitText(mfa+" .form-error", "Code abgelehnt")
+	if err := chromedp.Run(ctx,
+		chromedp.SendKeys(mfa+" input[name=code]", "123456", chromedp.ByQuery),
+		chromedp.Click(mfa+" button[type=submit]", chromedp.ByQuery),
 	); err != nil {
 		t.Fatal(err)
 	}

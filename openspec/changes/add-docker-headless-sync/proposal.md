@@ -31,4 +31,5 @@ MyWhoosh2Garmin ist heute nur eine Desktop-GUI (Fyne, CGO) für Linux und Window
 - Build/Release: neues `Dockerfile`, `docker-compose.yml`, zusätzlicher Job im GitHub-Workflow (GHCR, Multi-Arch).
 - Daten: persistentes Volume `/data` mit Tokens (`oauth1_token.json`, `oauth2_token.json`, `mywhoosh_token.json`), `synced.json` und `history.json`. Das Format ist kompatibel mit dem bestehenden `~/.mywhoosh2garmin/`, Daten der früheren Desktop-Version lassen sich also übernehmen.
 - Entfernt: `main.go` (GUI), `build.sh`, `release.yml`, `cmd/inspect`, Fyne und CGO aus Build und `go.mod`. Der Server liegt danach im Hauptverzeichnis.
-- Nicht enthalten: Garmin-MFA (wird weiterhin abgelehnt, mit klarer Meldung), Benutzerverwaltung oder mehrere Konten.
+- Garmin-MFA: Nach dem Passwort fragt die Web-UI den Code ab (nachträglich aufgenommen, weil MFA bei Garmin-Konten üblich ist).
+- Nicht enthalten: Benutzerverwaltung oder mehrere Konten.
