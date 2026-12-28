@@ -49,6 +49,12 @@
 - [x] 8.2 Server aus `cmd/server` ins Hauptverzeichnis verschieben; Dockerfile, Workflow und `scripts/coverage.sh` anpassen. Prüfen: `go build .`, `scripts/coverage.sh 90` grün, `docker build` gelingt, `actionlint` ohne Befund
 - [x] 8.3 README des App-Repos und des Homelab-Repos auf „nur Container + Web-UI“ umschreiben (keine Desktop-Downloads, keine GUI-Anleitung). Prüfen: `grep -i -E "fyne|desktop|gui|\.exe" README.md` findet nichts Veraltetes
 
+## 9. MyWhoosh-Gerätebestätigung
+
+- [x] 9.1 Geräte-ID einmal erzeugen und in `mywhoosh_device.json` (0600) speichern, beim Login wiederverwenden, beim Logout behalten. Prüfen: Test sendet bei zwei Logins mit Logout dazwischen dieselbe ID
+- [x] 9.2 `LoginType` 6 / „device trust“ und `LoginType` 4 / „already logged in“ auf verständliche Fehler abbilden. Prüfen: Tests je Fall, kein Token geschrieben
+- [ ] 9.3 Release `v0.1.1`, Homelab auf `0.1.1`, Gerät per E-Mail bestätigen, Login in der Web-UI gelingt
+
 ## 6. Integration
 
 - [ ] 6.2 Erstes Release: Tag `v0.1.0` pushen, GitHub-Actions-Lauf grün, GHCR-Package öffentlich, Homelab-Repo nach Gitea pushen und Deploy auf apps01 grün. Prüfen: `https://mywoosh2garmin.int.dcld.dev` antwortet mit 401 ohne Token

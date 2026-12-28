@@ -17,6 +17,18 @@ Der Dienst MUST alle Session-Tokens im Datenverzeichnis (`DATA_DIR`, Standard `/
 - **WHEN** der Inhalt von `~/.mywhoosh2garmin/` in das Datenverzeichnis kopiert wird
 - **THEN** nutzt der Dienst die vorhandenen Tokens und die Liste der gesyncten Aktivitäten
 
+### Requirement: Stabile Geräte-ID für MyWhoosh
+Der Dienst MUST sich bei MyWhoosh immer mit derselben Geräte-ID anmelden. Er MUST sie beim ersten Login erzeugen, im Datenverzeichnis speichern und auch nach einem Logout behalten. Verlangt MyWhoosh eine Gerätebestätigung oder meldet eine aktive Sitzung auf einem anderen Gerät, MUST der Dienst das mit einer verständlichen Handlungsanweisung melden.
+
+#### Scenario: Gerätebestätigung per E-Mail
+- **WHEN** MyWhoosh den ersten Login mit „Device trust verification required“ ablehnt
+- **THEN** zeigt die Web-UI, dass der Link in der E-Mail von MyWhoosh zu öffnen ist
+- **AND** gelingt der nächste Login nach der Bestätigung mit derselben Geräte-ID
+
+#### Scenario: Neustart nach bestätigtem Gerät
+- **WHEN** der Container neu startet oder der Nutzer sich ab- und wieder anmeldet
+- **THEN** nutzt der Dienst die gespeicherte Geräte-ID, und MyWhoosh verlangt keine erneute Bestätigung
+
 ### Requirement: Login über die Web-UI
 Der Dienst MUST je ein Login-Formular für MyWhoosh und Garmin anbieten. Nach erfolgreichem Login MUST er die Tokens speichern und das Passwort verwerfen. Das Passwort MUST NOT auf Platte geschrieben, protokolliert oder in API-Antworten zurückgegeben werden.
 

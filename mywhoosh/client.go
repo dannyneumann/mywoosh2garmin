@@ -23,6 +23,23 @@ var (
 // ErrUnauthorized is returned (wrapped) when MyWhoosh rejects the session token.
 var ErrUnauthorized = errors.New("MyWhoosh rejected the session token")
 
+// ErrDeviceVerification is returned when MyWhoosh does not trust this device
+// yet (LoginType 6). MyWhoosh then e-mails a confirmation link; after it has
+// been opened, a login with the same device ID succeeds.
+var ErrDeviceVerification = errors.New("MyWhoosh verlangt eine Bestätigung dieses Geräts: " +
+	"Öffne den Link in der E-Mail von MyWhoosh und verbinde dich danach erneut")
+
+// ErrLoggedInElsewhere is returned when MyWhoosh refuses the login because the
+// account has an active session on another device (LoginType 4).
+var ErrLoggedInElsewhere = errors.New("MyWhoosh meldet, dass das Konto gerade auf einem anderen Gerät angemeldet ist: " +
+	"Melde dich dort ab oder versuche es später erneut")
+
+const (
+	loginTypeLoggedInElsewhere = 4
+	loginTypeDeviceTrust       = 6
+	deviceFile                 = "mywhoosh_device.json"
+)
+
 // Activity represents a single MyWhoosh ride activity.
 type Activity struct {
 	ID             string  `json:"id"`
@@ -100,6 +117,7 @@ func (a *Activity) DateUnix() int64 {
 type Client struct {
 	token      string
 	whooshID   string
+	deviceID   string
 	tokenDir   string
 	httpClient *http.Client
 }
@@ -154,6 +172,33 @@ func (c *Client) Logout() error {
 	return err
 }
 
+// DeviceID returns the ID this client logs in with. It is created once and
+// kept in the token directory (also across logouts), because MyWhoosh asks
+// for an e-mail confirmation whenever it sees an unknown device.
+func (c *Client) DeviceID() string {
+	if c.deviceID != "" {
+		return c.deviceID
+	}
+	var stored struct {
+		DeviceID string `json:"device_id"`
+	}
+	if c.tokenDir != "" {
+		if data, err := os.ReadFile(filepath.Join(c.tokenDir, deviceFile)); err == nil &&
+			json.Unmarshal(data, &stored) == nil && stored.DeviceID != "" {
+			c.deviceID = stored.DeviceID
+			return c.deviceID
+		}
+	}
+	c.deviceID = uuid.New().String()
+	if c.tokenDir != "" {
+		stored.DeviceID = c.deviceID
+		data, _ := json.MarshalIndent(stored, "", "  ")
+		os.MkdirAll(c.tokenDir, 0o700)
+		os.WriteFile(filepath.Join(c.tokenDir, deviceFile), data, 0o600)
+	}
+	return c.deviceID
+}
+
 // saveToken persists the current session token to disk.
 func (c *Client) saveToken() {
 	if c.tokenDir == "" {
@@ -173,7 +218,7 @@ func (c *Client) Login(email, password string) error {
 		"Platform":      "Android",
 		"Action":        1001,
 		"CorrelationId": uuid.New().String(),
-		"DeviceId":      uuid.New().String(),
+		"DeviceId":      c.DeviceID(),
 		"Authorization": "",
 	}
 
@@ -207,6 +252,7 @@ func (c *Client) Login(email, password string) error {
 	var result struct {
 		Success      bool   `json:"Success"`
 		Message      string `json:"Message"`
+		LoginType    int    `json:"LoginType"`
 		AccessToken  string `json:"AccessToken"`
 		RefreshToken string `json:"RefreshToken"`
 		WhooshId     string `json:"WhooshId"`
@@ -216,6 +262,13 @@ func (c *Client) Login(email, password string) error {
 	}
 
 	if !result.Success {
+		lower := strings.ToLower(result.Message)
+		switch {
+		case result.LoginType == loginTypeDeviceTrust || strings.Contains(lower, "device trust"):
+			return ErrDeviceVerification
+		case result.LoginType == loginTypeLoggedInElsewhere || strings.Contains(lower, "already logged in"):
+			return ErrLoggedInElsewhere
+		}
 		msg := result.Message
 		if msg == "" {
 			msg = "unknown error"
