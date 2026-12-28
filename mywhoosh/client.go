@@ -2,6 +2,7 @@ package mywhoosh
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,20 +14,14 @@ import (
 	"github.com/google/uuid"
 )
 
-const (
+// API endpoints; variables so tests can point them at a local server.
+var (
 	loginURL       = "https://services.mywhoosh.com/http-service/api/login"
 	activitiesBase = "https://service14.mywhoosh.com/v2/"
 )
 
-// DebugFn can be set to redirect debug output (e.g., to a GUI log).
-var debugFn = func(format string, args ...interface{}) {
-	fmt.Printf(format+"\n", args...)
-}
-
-// SetDebugFn sets the debug log function.
-func SetDebugFn(fn func(string, ...interface{})) {
-	debugFn = fn
-}
+// ErrUnauthorized is returned (wrapped) when MyWhoosh rejects the session token.
+var ErrUnauthorized = errors.New("MyWhoosh rejected the session token")
 
 // Activity represents a single MyWhoosh ride activity.
 type Activity struct {
@@ -146,6 +141,19 @@ func (c *Client) Resume() error {
 	return nil
 }
 
+// Logout forgets the session and deletes the cached token file.
+func (c *Client) Logout() error {
+	c.token, c.whooshID = "", ""
+	if c.tokenDir == "" {
+		return nil
+	}
+	err := os.Remove(filepath.Join(c.tokenDir, "mywhoosh_token.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // saveToken persists the current session token to disk.
 func (c *Client) saveToken() {
 	if c.tokenDir == "" {
@@ -262,6 +270,9 @@ func (c *Client) GetActivities() ([]Activity, error) {
 			return nil, fmt.Errorf("read response: %w", err)
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return nil, fmt.Errorf("fetch activities (HTTP %d): %w", resp.StatusCode, ErrUnauthorized)
+		}
 		if resp.StatusCode >= 400 {
 			return nil, fmt.Errorf("fetch activities failed (HTTP %d): %s",
 				resp.StatusCode, string(body[:min(300, len(body))]))
@@ -341,6 +352,9 @@ func (c *Client) DownloadFitFile(activityFileID string) ([]byte, error) {
 		return nil, fmt.Errorf("read response: %w", err)
 	}
 
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("download (HTTP %d): %w", resp.StatusCode, ErrUnauthorized)
+	}
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("download failed (HTTP %d): %s",
 			resp.StatusCode, string(body[:min(300, len(body))]))
@@ -375,4 +389,12 @@ func (c *Client) DownloadFitFile(activityFileID string) ([]byte, error) {
 	}
 
 	return fitData, nil
+}
+
+// SetEndpoints points the client at other API URLs (tests, mirrors) and
+// returns a function that restores the previous ones.
+func SetEndpoints(login, base string) (restore func()) {
+	oldLogin, oldBase := loginURL, activitiesBase
+	loginURL, activitiesBase = login, base
+	return func() { loginURL, activitiesBase = oldLogin, oldBase }
 }

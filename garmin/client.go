@@ -3,16 +3,24 @@ package garmin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 const apiUserAgent = "GCM-iOS-5.19.1.2"
+
+// ErrDuplicate is returned (wrapped) when Garmin Connect already has the activity.
+var ErrDuplicate = errors.New("duplicate activity (already uploaded to Garmin)")
+
+// LogFn receives informational messages. It discards them by default.
+var LogFn = func(format string, args ...any) {}
 
 // Client manages authentication and uploads to Garmin Connect.
 type Client struct {
@@ -54,7 +62,7 @@ func (c *Client) Resume() error {
 	}
 
 	// OAuth2 expired — try to refresh using OAuth1 (lasts ~1 year)
-	fmt.Println("  session expired, refreshing...")
+	LogFn("Garmin session expired, refreshing")
 	if err := c.refreshOAuth2(); err != nil {
 		return fmt.Errorf("refresh failed: %w", err)
 	}
@@ -74,39 +82,47 @@ func (c *Client) Login(email, password string) error {
 	// Cache tokens for next time
 	if c.TokenDir != "" {
 		if err := SaveTokens(c.TokenDir, oauth1, oauth2); err != nil {
-			fmt.Printf("  warning: could not cache tokens: %v\n", err)
+			LogFn("warning: could not cache Garmin tokens: %v", err)
 		}
 	}
 	return nil
 }
 
-// UploadFIT uploads a FIT file to Garmin Connect.
-// Automatically refreshes the OAuth2 token if expired.
+// UploadFIT uploads a FIT file from disk to Garmin Connect.
 func (c *Client) UploadFIT(filePath string) error {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		return err
+	}
+	return c.UploadFITBytes(filepath.Base(filePath), data)
+}
+
+// UploadFITBytes uploads FIT data to Garmin Connect under the given file name.
+// It refreshes the OAuth2 token if it has expired or is rejected once.
+// A duplicate activity yields an error wrapping ErrDuplicate.
+func (c *Client) UploadFITBytes(name string, data []byte) error {
 	if c.OAuth2 == nil {
 		return fmt.Errorf("not authenticated")
 	}
 
-	// Auto-refresh if expired
 	if c.OAuth2.Expired() {
 		if err := c.refreshOAuth2(); err != nil {
 			return fmt.Errorf("token refresh: %w", err)
 		}
 	}
 
-	// First attempt
-	status, body, err := c.doUpload(filePath)
+	status, body, err := c.doUpload(name, data)
 	if err != nil {
 		return err
 	}
 
 	// Retry once on 401 (token might be stale despite not being expired)
 	if status == 401 {
-		fmt.Println("  token rejected, refreshing...")
+		LogFn("Garmin token rejected, refreshing")
 		if err := c.refreshOAuth2(); err != nil {
 			return fmt.Errorf("token refresh: %w", err)
 		}
-		status, body, err = c.doUpload(filePath)
+		status, body, err = c.doUpload(name, data)
 		if err != nil {
 			return err
 		}
@@ -131,26 +147,19 @@ func (c *Client) refreshOAuth2() error {
 }
 
 // doUpload performs the actual multipart upload and returns status + body.
-func (c *Client) doUpload(filePath string) (int, []byte, error) {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer f.Close()
-
-	// Build multipart request
+func (c *Client) doUpload(name string, data []byte) (int, []byte, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	part, err := writer.CreateFormFile("file", name)
 	if err != nil {
 		return 0, nil, err
 	}
-	if _, err := io.Copy(part, f); err != nil {
+	if _, err := part.Write(data); err != nil {
 		return 0, nil, err
 	}
 	writer.Close()
 
-	uploadURL := fmt.Sprintf("https://connectapi.%s/upload-service/upload", c.Domain)
+	uploadURL := apiBaseURL(c.Domain) + "/upload-service/upload"
 	req, err := http.NewRequest("POST", uploadURL, &buf)
 	if err != nil {
 		return 0, nil, err
@@ -179,7 +188,7 @@ func (c *Client) doUpload(filePath string) (int, []byte, error) {
 // parseUploadResult checks the upload response for errors.
 func parseUploadResult(status int, body []byte) error {
 	if status == 409 {
-		return fmt.Errorf("duplicate activity (already uploaded to Garmin)")
+		return ErrDuplicate
 	}
 	if status >= 400 {
 		return fmt.Errorf("upload failed (HTTP %d): %s", status,
@@ -189,12 +198,15 @@ func parseUploadResult(status int, body []byte) error {
 	// Check for failures in the detailed result
 	var result struct {
 		DetailedImportResult struct {
-			Failures []interface{} `json:"failures"`
+			Failures  []interface{} `json:"failures"`
 			Successes []interface{} `json:"successes"`
 		} `json:"detailedImportResult"`
 	}
 	if err := json.Unmarshal(body, &result); err == nil {
 		if len(result.DetailedImportResult.Failures) > 0 {
+			if strings.Contains(strings.ToLower(fmt.Sprint(result.DetailedImportResult.Failures)), "duplicate") {
+				return ErrDuplicate
+			}
 			return fmt.Errorf("upload reported failures: %v",
 				result.DetailedImportResult.Failures)
 		}
