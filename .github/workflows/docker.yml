@@ -69,6 +69,7 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
           tags: |
+            type=ref,event=pr
             type=edge,branch=main
             type=sha,enable=${{ github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}}
