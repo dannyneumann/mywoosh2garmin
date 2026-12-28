@@ -42,7 +42,11 @@ Der Dienst MUST je ein Login-Formular für MyWhoosh und Garmin anbieten. Nach er
 
 #### Scenario: Garmin verlangt MFA
 - **WHEN** das Garmin-Konto Zwei-Faktor-Authentifizierung verlangt
-- **THEN** scheitert der Login mit der Meldung, dass MFA nicht unterstützt wird
+- **THEN** fragt die Web-UI den Code ab, und der Login wartet bis zu 10 Minuten darauf
+
+#### Scenario: Falscher MFA-Code
+- **WHEN** der Nutzer einen falschen Code eingibt
+- **THEN** zeigt die Web-UI „Code abgelehnt“, und der Login wartet weiter auf einen Code
 
 ### Requirement: Login über Umgebungsvariablen
 Sind beim Start `MYWHOOSH_EMAIL`/`MYWHOOSH_PASSWORD` bzw. `GARMIN_EMAIL`/`GARMIN_PASSWORD` gesetzt (direkt oder als `*_FILE` mit Pfad zu einer Secret-Datei) und gibt es für den Dienst kein gültiges Token, MUST der Dienst damit einloggen. Mit gültigem Token MUST er die Variablen ignorieren.

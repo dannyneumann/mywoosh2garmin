@@ -55,6 +55,14 @@
 - [x] 9.2 `LoginType` 6 / „device trust“ und `LoginType` 4 / „already logged in“ auf verständliche Fehler abbilden. Prüfen: Tests je Fall, kein Token geschrieben
 - [ ] 9.3 Release `v0.1.1`, Homelab auf `0.1.1`, Gerät per E-Mail bestätigen, Login in der Web-UI gelingt
 
+## 10. Garmin-MFA
+
+- [x] 10.1 Garmin-SSO: bei MFA-Seite `MFAError` mit offener Sitzung zurückgeben, `Complete(code)` über `/sso/verifyMFA/loginEnterMfaCode`, falscher Code wiederholbar. Prüfen: Fake-Garmin-Tests (richtig, falsch dann richtig, leer, Endpunktfehler)
+- [x] 10.2 Sessions halten die offene Anmeldung 10 Minuten (`mfa_pending` im Status), auch beim Login über Umgebungsvariablen; Abmelden bricht sie ab. Prüfen: Session-Tests inkl. Ablauf
+- [x] 10.3 API `POST /api/login/garmin/mfa` und Code-Formular in der Garmin-Karte. Prüfen: API-Test und Browser-Test (falscher, dann richtiger Code)
+- [x] 10.4 MyWhoosh-Login schickt den Gerätenamen `mywhoosh2garmin` mit
+- [ ] 10.5 Release `v0.1.2`, Rollout, echter Garmin-Login mit MFA
+
 ## 6. Integration
 
 - [ ] 6.2 Erstes Release: Tag `v0.1.0` pushen, GitHub-Actions-Lauf grün, GHCR-Package öffentlich, Homelab-Repo nach Gitea pushen und Deploy auf apps01 grün. Prüfen: `https://mywoosh2garmin.int.dcld.dev` antwortet mit 401 ohne Token

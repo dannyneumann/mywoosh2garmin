@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,9 @@ type fakeGarmin struct {
 	uploadStatus  int    // forced upload status
 	uploadBody    string // forced upload body
 	mfa           bool
+	mfaCode       int // forced status of the MFA endpoint
+	mfaNoTitle    bool
+	mfaTries      int
 	consumerCode  int
 	signinNoCSRF  bool
 	successNoTick bool
@@ -40,6 +44,7 @@ func newFakeGarmin(t *testing.T) *fakeGarmin {
 	mux.HandleFunc("GET /sso/embed", f.embed)
 	mux.HandleFunc("GET /sso/signin", f.signinPage)
 	mux.HandleFunc("POST /sso/signin", f.signin)
+	mux.HandleFunc("POST /sso/verifyMFA/loginEnterMfaCode", f.verifyMFA)
 	mux.HandleFunc("GET /oauth-service/oauth/preauthorized", f.preauthorized)
 	mux.HandleFunc("POST /oauth-service/oauth/exchange/user/2.0", f.exchange)
 	mux.HandleFunc("POST /upload-service/upload", f.upload)
@@ -97,9 +102,37 @@ func (f *fakeGarmin) signin(w http.ResponseWriter, r *http.Request) {
 	case r.Form.Get("username") != "g@example.com" || r.Form.Get("password") != "pw":
 		io.WriteString(w, "<html><title>GARMIN Authentication Application</title></html>")
 	case f.mfa:
-		io.WriteString(w, "<html><title>Enter MFA code for login</title></html>")
+		io.WriteString(w, `<html><title>Enter MFA code for login</title><input name="_csrf" value="csrf-mfa-1"></html>`)
 	case f.successNoTick:
 		io.WriteString(w, "<html><title>Success</title></html>")
+	default:
+		io.WriteString(w, `<html><title>Success</title><script>var u="https://sso.garmin.com/sso/embed?ticket=ST-42-abc";</script></html>`)
+	}
+}
+
+func (f *fakeGarmin) verifyMFA(w http.ResponseWriter, r *http.Request) {
+	r.ParseForm()
+	f.mu.Lock()
+	f.mfaTries++
+	try := f.mfaTries
+	f.mu.Unlock()
+	if f.mfaCode != 0 {
+		w.WriteHeader(f.mfaCode)
+		return
+	}
+	if _, err := r.Cookie("GARMIN-SSO"); err != nil || r.Header.Get("Referer") == "" {
+		f.t.Error("MFA code sent without SSO cookie or Referer")
+	}
+	wantCSRF := "csrf-mfa-" + strconv.Itoa(try)
+	if r.Form.Get("_csrf") != wantCSRF || r.Form.Get("fromPage") != "setupEnterMfaCode" ||
+		r.Form.Get("embed") != "true" || r.URL.Query().Get("service") == "" {
+		f.t.Errorf("MFA form: %v query %v, want csrf %s", r.Form, r.URL.Query(), wantCSRF)
+	}
+	switch {
+	case f.mfaNoTitle:
+		io.WriteString(w, "<html>?</html>")
+	case r.Form.Get("mfa-code") != "123456":
+		fmt.Fprintf(w, `<html><title>Enter MFA code for login</title><input name="_csrf" value="csrf-mfa-%d"></html>`, try+1)
 	default:
 		io.WriteString(w, `<html><title>Success</title><script>var u="https://sso.garmin.com/sso/embed?ticket=ST-42-abc";</script></html>`)
 	}

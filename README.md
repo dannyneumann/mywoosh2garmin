@@ -57,9 +57,9 @@ If Garmin already has the activity, it is marked as a duplicate, not as an error
 
 ## Tokens instead of passwords
 
-Neither MyWhoosh nor Garmin offers personal access tokens. The server uses the session tokens you get from logging in once instead. That login runs in the web UI, or through environment variables on first start.
+MyWhoosh offers no personal access tokens. Garmin's personal API keys (since 2026) are read-only, so they cannot upload activities. The server uses the session tokens you get from logging in once instead. That login runs in the web UI, or through environment variables on first start.
 
-- **Garmin**: the OAuth1 token lasts about a year and renews the short-lived access token by itself, without a password.
+- **Garmin**: if your account uses two-factor authentication, the Garmin card asks for the code after the password. The OAuth1 token lasts about a year and renews the short-lived access token by itself, without a password.
 - **MyWhoosh**: on the first login, MyWhoosh may answer "confirm this device" and send you an e-mail. Open the link in it, then click **Verbinden** again. The server keeps its device ID in `/data`, so this happens only once. If MyWhoosh rejects the token later, the server logs in again with `MYWHOOSH_EMAIL`/`MYWHOOSH_PASSWORD` if they are set. Otherwise the dashboard shows "Login erforderlich".
 
 Only the tokens are stored, in the `/data` volume (mode 0600). Passwords are never written to disk or to the log.
@@ -105,7 +105,6 @@ New GHCR packages are private by default. Make the package public in its setting
 
 ## Limitations
 
-- **Garmin MFA** (two-factor authentication) is not supported. Turn it off for the first login.
 - Garmin can block SSO logins from data-center IPs. Do the first login from your home network.
 - MyWhoosh and Garmin Connect APIs are unofficial and can change. Errors show up in the dashboard history and in `docker logs`.
 

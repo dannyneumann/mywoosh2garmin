@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mywhoosh2garmin/garmin"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +21,8 @@ const testPassword = "pw-must-never-leak-42"
 
 type fakeBackend struct {
 	gcConnected bool
+	garminMFA   bool // Garmin login asks for a code (123456)
+	mfaPending  bool
 	loginErr    error
 	logoutErr   error
 	logouts     []string
@@ -27,12 +30,26 @@ type fakeBackend struct {
 
 func (f *fakeBackend) Status() (syncer.ServiceStatus, syncer.ServiceStatus) {
 	return syncer.ServiceStatus{Connected: true, Account: "rider@example.com"},
-		syncer.ServiceStatus{Connected: f.gcConnected}
+		syncer.ServiceStatus{Connected: f.gcConnected, MFAPending: f.mfaPending}
+}
+func (f *fakeBackend) SubmitGarminMFA(code string) error {
+	switch {
+	case !f.mfaPending:
+		return syncer.ErrNoMFAPending
+	case code != "123456":
+		return garmin.ErrMFACodeInvalid
+	}
+	f.mfaPending, f.gcConnected = false, true
+	return nil
 }
 func (f *fakeBackend) LoginMyWhoosh(email, pw string) error { return f.login(pw) }
 func (f *fakeBackend) LoginGarmin(email, pw string) error {
 	if err := f.login(pw); err != nil {
 		return err
+	}
+	if f.garminMFA {
+		f.mfaPending = true
+		return &garmin.MFAError{}
 	}
 	f.gcConnected = true
 	return nil
@@ -268,6 +285,39 @@ func TestLogoutVariants(t *testing.T) {
 	e.backend.logoutErr = errors.New("disk full")
 	if resp, body := e.do(t, "POST", "/api/logout/garmin", "{}", nil); resp.StatusCode != 500 || !strings.Contains(body, "disk full") {
 		t.Fatalf("logout error %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestGarminMFAOverAPI(t *testing.T) {
+	e := newTestEnv(t, "")
+	close(e.release)
+	e.backend.garminMFA = true
+
+	if resp, body := e.do(t, "POST", "/api/login/garmin/mfa", `{"code":"123456"}`, nil); resp.StatusCode != 400 || !strings.Contains(body, "wartet auf einen Code") {
+		t.Fatalf("code without login: %d %s", resp.StatusCode, body)
+	}
+	login := fmt.Sprintf(`{"email":"g@example.com","password":%q}`, testPassword)
+	resp, body := e.do(t, "POST", "/api/login/garmin", login, nil)
+	if resp.StatusCode != 200 || !strings.Contains(body, `"mfa_required":true`) || strings.Contains(body, testPassword) {
+		t.Fatalf("login with MFA: %d %s", resp.StatusCode, body)
+	}
+	if _, status := e.do(t, "GET", "/api/status", "", nil); !strings.Contains(status, `"mfa_pending":true`) {
+		t.Fatalf("status: %s", status)
+	}
+	if resp, body := e.do(t, "POST", "/api/login/garmin/mfa", `{"code":"000000"}`, nil); resp.StatusCode != 400 || !strings.Contains(body, "Code abgelehnt") {
+		t.Fatalf("wrong code: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := e.do(t, "POST", "/api/login/garmin/mfa", `{nope`, nil); resp.StatusCode != 400 {
+		t.Fatalf("bad json: %d", resp.StatusCode)
+	}
+	if resp, body := e.do(t, "POST", "/api/login/garmin/mfa", `{"code":" 123456 "}`, nil); resp.StatusCode != 200 {
+		t.Fatalf("right code: %d %s", resp.StatusCode, body)
+	}
+	if _, status := e.do(t, "GET", "/api/status", "", nil); strings.Contains(status, "mfa_pending") {
+		t.Fatalf("status after MFA: %s", status)
+	}
+	if resp, _ := e.do(t, "POST", "/api/login/garmin/mfa", `{"code":"123456"}`, map[string]string{"Origin": "https://evil.example"}); resp.StatusCode != 403 {
+		t.Fatalf("cross-origin code: %d", resp.StatusCode)
 	}
 }
 

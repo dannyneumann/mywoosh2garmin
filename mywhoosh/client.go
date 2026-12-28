@@ -219,6 +219,7 @@ func (c *Client) Login(email, password string) error {
 		"Action":        1001,
 		"CorrelationId": uuid.New().String(),
 		"DeviceId":      c.DeviceID(),
+		"DeviceName":    "mywhoosh2garmin",
 		"Authorization": "",
 	}
 

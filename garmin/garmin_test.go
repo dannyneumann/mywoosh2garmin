@@ -26,6 +26,68 @@ func TestSSOLoginFlow(t *testing.T) {
 	}
 }
 
+func TestSSOLoginWithMFA(t *testing.T) {
+	f := newFakeGarmin(t)
+	f.mfa = true
+	dir := t.TempDir()
+	c := NewClient(dir)
+
+	err := c.Login("g@example.com", "pw")
+	var mfa *MFAError
+	if !errors.As(err, &mfa) || !errors.Is(err, ErrMFARequired) || mfa.Challenge == nil {
+		t.Fatalf("err = %v, want *MFAError", err)
+	}
+	if err.Error() != ErrMFARequired.Error() {
+		t.Fatalf("message %q", err.Error())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "oauth1_token.json")); !os.IsNotExist(err) {
+		t.Fatal("no token may be saved before the code is entered")
+	}
+
+	if err := c.CompleteMFA(mfa.Challenge, "  "); !errors.Is(err, ErrMFACodeInvalid) {
+		t.Fatalf("empty code: %v", err)
+	}
+	if err := c.CompleteMFA(mfa.Challenge, "000000"); !errors.Is(err, ErrMFACodeInvalid) {
+		t.Fatalf("wrong code: %v", err)
+	}
+	if err := c.CompleteMFA(mfa.Challenge, " 123456 "); err != nil {
+		t.Fatalf("second attempt with the right code: %v", err)
+	}
+	if f.mfaTries != 2 {
+		t.Fatalf("MFA requests = %d, want 2", f.mfaTries)
+	}
+	o1, o2, err := LoadTokens(dir)
+	if err != nil || o1.OAuthToken != "o1tok" || o2.AccessToken != "at-1" {
+		t.Fatalf("tokens after MFA: %+v %+v %v", o1, o2, err)
+	}
+}
+
+func TestSSOMFAErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(f *fakeGarmin)
+		want  string
+	}{
+		{"endpoint down", func(f *fakeGarmin) { f.mfaCode = 500 }, "sso mfa: HTTP 500"},
+		{"no title", func(f *fakeGarmin) { f.mfaNoTitle = true }, "no title"},
+		{"ticket rejected", func(f *fakeGarmin) { f.preauthCode = 401 }, "preauthorized HTTP 401"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeGarmin(t)
+			f.mfa = true
+			_, _, err := Login("g@example.com", "pw", "")
+			var mfa *MFAError
+			if !errors.As(err, &mfa) {
+				t.Fatalf("err = %v", err)
+			}
+			tc.setup(f)
+			if _, _, err := mfa.Challenge.Complete("123456"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestSSOLoginFailures(t *testing.T) {
 	cases := []struct {
 		name  string

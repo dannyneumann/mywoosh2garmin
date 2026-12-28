@@ -69,23 +69,36 @@ func (c *Client) Resume() error {
 	return nil
 }
 
-// Login performs a fresh SSO login with the given credentials.
+// Login performs a fresh SSO login with the given credentials. If the account
+// uses two-factor authentication it returns an *MFAError; finish the login
+// with CompleteMFA.
 func (c *Client) Login(email, password string) error {
 	oauth1, oauth2, err := Login(email, password, c.Domain)
 	if err != nil {
 		return err
 	}
+	c.useTokens(oauth1, oauth2)
+	return nil
+}
 
+// CompleteMFA finishes a login that stopped at the MFA step.
+func (c *Client) CompleteMFA(ch *MFAChallenge, code string) error {
+	oauth1, oauth2, err := ch.Complete(code)
+	if err != nil {
+		return err
+	}
+	c.useTokens(oauth1, oauth2)
+	return nil
+}
+
+func (c *Client) useTokens(oauth1 *OAuth1Token, oauth2 *OAuth2Token) {
 	c.OAuth1 = oauth1
 	c.OAuth2 = oauth2
-
-	// Cache tokens for next time
 	if c.TokenDir != "" {
 		if err := SaveTokens(c.TokenDir, oauth1, oauth2); err != nil {
 			LogFn("warning: could not cache Garmin tokens: %v", err)
 		}
 	}
-	return nil
 }
 
 // UploadFIT uploads a FIT file from disk to Garmin Connect.

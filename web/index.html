@@ -62,6 +62,16 @@
     <p class="muted small">Das Passwort wird nur für den Login genutzt und nicht gespeichert. Gespeichert wird nur das Session-Token.</p>
   </form>
 </template>
+<template id="tpl-mfa">
+  <form class="login mfa" novalidate>
+    <p class="small">Garmin hat einen Bestätigungscode an <strong data-role="account">–</strong> bzw. deine Authenticator-App geschickt.</p>
+    <label>Code <input type="text" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="12" required></label>
+    <button type="submit" class="primary">Bestätigen</button>
+    <button type="button" class="ghost" data-role="cancel">Abbrechen</button>
+    <p class="form-error" role="alert"></p>
+    <p class="muted small">Der Code ist einige Minuten gültig. Danach E-Mail und Passwort erneut eingeben.</p>
+  </form>
+</template>
 <template id="tpl-connected">
   <div class="connected">
     <p><span class="muted">Konto</span><br><strong data-role="account">–</strong></p>

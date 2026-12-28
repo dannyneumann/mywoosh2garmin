@@ -53,9 +53,10 @@ async function api(method, path, body) {
 function renderService(key, status) {
   const card = $(`#card-${key}`);
   const body = card.querySelector('[data-role="body"]');
-  const mode = status.connected ? "connected" : "login";
+  const mode = status.connected ? "connected" : status.mfa_pending ? "mfa" : "login";
 
   if (status.connected) setPill(card, "Verbunden", "ok");
+  else if (status.mfa_pending) setPill(card, "Code erforderlich", "warn");
   else setPill(card, "Login erforderlich", "err");
 
   if (cardState[key] === mode) {
@@ -78,7 +79,12 @@ function renderService(key, status) {
     return;
   }
 
-  if (status.error && status.error !== "Login erforderlich") {
+  if (mode === "mfa") {
+    body.append(mfaForm(key, status));
+    return;
+  }
+
+  if (status.error && status.error !== "Login erforderlich" && !status.error.startsWith("Garmin verlangt den Code")) {
     const p = document.createElement("p");
     p.className = "card-error";
     p.textContent = status.error;
@@ -97,8 +103,9 @@ function renderService(key, status) {
     btn.textContent = "Verbinde …";
     err.textContent = "";
     try {
-      await api("POST", `/api/login/${key}`, { email, password });
+      const res = await api("POST", `/api/login/${key}`, { email, password });
       form.password.value = "";
+      if (res && res.mfa_required) { cardState[key] = null; refresh(); return; }
       cardState[key] = null;
       refresh();
     } catch (e) {
@@ -108,6 +115,41 @@ function renderService(key, status) {
     }
   });
   body.append(node);
+}
+
+function mfaForm(key, status) {
+  const node = $("#tpl-mfa").content.cloneNode(true);
+  const form = node.querySelector("form");
+  form.querySelector('[data-role="account"]').textContent = status.account || "dein Konto";
+  form.querySelector('[data-role="cancel"]').addEventListener("click", async () => {
+    try { await api("POST", `/api/logout/${key}`, {}); } catch (e) { alert(e.message); }
+    cardState[key] = null;
+    refresh();
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = form.querySelector('button[type="submit"]');
+    const err = form.querySelector(".form-error");
+    const code = form.code.value.trim();
+    if (!code) { err.textContent = "Bitte den Code eingeben."; return; }
+    btn.disabled = true;
+    btn.textContent = "Prüfe …";
+    err.textContent = "";
+    try {
+      await api("POST", `/api/login/${key}/mfa`, { code });
+      cardState[key] = null;
+      refresh();
+    } catch (e) {
+      err.textContent = e.message;
+      form.code.value = "";
+      btn.disabled = false;
+      btn.textContent = "Bestätigen";
+      // The login may have expired meanwhile: show the password form again.
+      if (e.message.startsWith("Keine Garmin-Anmeldung")) { cardState[key] = null; refresh(); }
+    }
+  });
+  setTimeout(() => form.code.focus(), 0);
+  return node;
 }
 
 function renderRun(s) {
