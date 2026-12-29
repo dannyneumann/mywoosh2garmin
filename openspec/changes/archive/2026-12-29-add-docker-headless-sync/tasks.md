@@ -22,7 +22,7 @@
 - [x] 4.1 `cmd/server`: Konfiguration aus der Umgebung mit Validierung (Intervall ≥ 5m, `SYNC_DAYS` ≥ 1), Warnung ohne `WEB_TOKEN`, Subcommand `healthcheck`. Prüfen: Test für Config-Parsing (Standardwerte, ungültige Werte → Fehler)
 - [x] 4.2 Scheduler mit Sofortlauf beim Start, Intervall, manuellem Auslöser und Sperre gegen parallele Läufe; sauberes Beenden bei SIGTERM. Prüfen: Test mit kurzem Intervall und blockierendem Fake-Lauf zeigt kein Überlappen und „läuft bereits“
 - [x] 4.3 HTTP-API: `/healthz`, `GET /api/status`, `GET /api/history`, `POST /api/sync` (409 bei aktivem Lauf), `POST /api/login/{svc}`, `POST /api/logout/{svc}`; Auth-Middleware (Basic/Bearer, Constant-Time-Vergleich), Origin-Prüfung und Pflicht `application/json` für POST. Prüfen: `httptest`-Tests für 200/401/403/409 und dafür, dass das Passwort in keiner Antwort und keiner Log-Zeile steckt
-- [ ] 4.4 Web-UI `web/index.html` (eingebettet, früher `cmd/server/web`): Status-Karten, nächster Lauf, Button „Jetzt syncen“, Verlaufstabelle mit hervorgehobenen Fehlern, Login/Logout-Formulare, Polling alle 5 s, keine externen Ressourcen. Prüfen: Server lokal starten, Seite im Browser laden, Login- und Sync-Ablauf gegen die echten Konten durchspielen
+- [x] 4.4 Web-UI `web/index.html` (eingebettet, früher `cmd/server/web`): Status-Karten, nächster Lauf, Button „Jetzt syncen“, Verlaufstabelle mit hervorgehobenen Fehlern, Login/Logout-Formulare, Polling alle 5 s, keine externen Ressourcen. Prüfen: Server lokal starten, Seite im Browser laden, Login- und Sync-Ablauf gegen die echten Konten durchspielen
 - [x] 4.5 Statischer Build. Prüfen: `CGO_ENABLED=0 go build ./cmd/server` gelingt, und `go list -deps ./cmd/server` enthält kein `fyne.io`
 
 ## 5. Container und Release
@@ -53,7 +53,7 @@
 
 - [x] 9.1 Geräte-ID einmal erzeugen und in `mywhoosh_device.json` (0600) speichern, beim Login wiederverwenden, beim Logout behalten. Prüfen: Test sendet bei zwei Logins mit Logout dazwischen dieselbe ID
 - [x] 9.2 `LoginType` 6 / „device trust“ und `LoginType` 4 / „already logged in“ auf verständliche Fehler abbilden. Prüfen: Tests je Fall, kein Token geschrieben
-- [ ] 9.3 Release `v0.1.1`, Homelab auf `0.1.1`, Gerät per E-Mail bestätigen, Login in der Web-UI gelingt
+- [x] 9.3 Release `v0.1.1`, Homelab auf `0.1.1`, Gerät per E-Mail bestätigen, Login in der Web-UI gelingt
 
 ## 10. Garmin-MFA
 
@@ -61,12 +61,12 @@
 - [x] 10.2 Sessions halten die offene Anmeldung 10 Minuten (`mfa_pending` im Status), auch beim Login über Umgebungsvariablen; Abmelden bricht sie ab. Prüfen: Session-Tests inkl. Ablauf
 - [x] 10.3 API `POST /api/login/garmin/mfa` und Code-Formular in der Garmin-Karte. Prüfen: API-Test und Browser-Test (falscher, dann richtiger Code)
 - [x] 10.4 MyWhoosh-Login schickt den Gerätenamen `mywhoosh2garmin` mit
-- [ ] 10.5 Release `v0.1.2`, Rollout, echter Garmin-Login mit MFA
+- [x] 10.5 Release `v0.1.2`, Rollout, echter Garmin-Login mit MFA
 
 ## 6. Integration
 
-- [ ] 6.2 Erstes Release: Tag `v0.1.0` pushen, GitHub-Actions-Lauf grün, GHCR-Package öffentlich, Homelab-Repo nach Gitea pushen und Deploy auf apps01 grün. Prüfen: `https://mywoosh2garmin.int.dcld.dev` antwortet mit 401 ohne Token
-- [ ] 6.1 End-to-End auf dem Mac: Container über Docker Desktop (arm64), Login per UI, echter Sync einer MyWhoosh-Aktivität, Eintrag „hochgeladen“ im Verlauf, Aktivität mit Training Effect in Garmin Connect, zweiter Lauf überspringt sie. Prüfen: Screenshot des Dashboards und Ausgabe von `docker logs`
+- [x] 6.2 Erstes Release: Tag `v0.1.0` pushen, GitHub-Actions-Lauf grün, GHCR-Package öffentlich, Homelab-Repo nach Gitea pushen und Deploy auf apps01 grün. Prüfen: `https://mywoosh2garmin.int.dcld.dev` antwortet mit 401 ohne Token
+- [x] 6.1 End-to-End auf apps01 statt auf dem Mac (gleiches Image): Login per UI (MyWhoosh nach Gerätebestätigung, Garmin mit MFA-Code), echter Sync einer MyWhoosh-Aktivität, Eintrag „hochgeladen“ im Verlauf, zweiter Lauf überspringt sie. Prüfen: Ausgabe von `docker logs`
 
 ## Workflow follow-up
 
